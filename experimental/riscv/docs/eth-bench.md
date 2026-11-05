@@ -392,6 +392,24 @@ hex-in/hex-out totals 8,499 at max width — 1.9× cheaper than dec-in/dec-out
 
 ## Firmware sizes
 
+On branch `eth-near` (2026-11-05): the combined image — all eth ops
+plus the NEAR ops (sha256, b58, amount, ui, borsh, intents,
+challenge, webauthn, p256acct, 1click) via `nops.c`, dispatched
+bare or under `near`. Shared once: keccak/XKCP, SHA-256, base58,
+the JSON walker, and one EVM/NEAR scratch union (`combi_scratch`:
+each `run` re-inits, handlers exclusive). RAM fit needed two
+behavior-preserving cuts, both re-gated: b58 scratch sized to its
+caps (enc 1024/1420→256/356, dec work 1420→352 — inputs past 351
+chars always fail the 256-byte outcap anyway) and the borsh
+txt/filetxt union. `.text`+`.rodata` 193,308 B (`eth.elf`),
+199,020 B (`eth-bridge.elf`). Section sha256
+(prefix): `eth.elf` text `fe31ac8d…`, rodata `705c0b9c…`, data
+`ca7bb7be…`; `eth-bridge.elf` text `03ef4dd0…`, rodata
+`4c976d8c…`, data `413e8736…`. Gates 1–2 green on both the eth
+set (17,019 cases: 10,745 fuzz + 6,274 unary/wrap/boundary) and
+the NEAR set (2,496 + 31 bridge sessions);
+this image is the one compiled into the demo model.
+
 On branch `abi-types-fix` (2026-11-05): recursive ABI codec — dynamic
 arrays, nested tuples, multi-dim arrays; full-width offset/length/count
 reads; tail-padding validation; stack-wrap fix (8 KB scratch frames →

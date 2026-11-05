@@ -8,6 +8,7 @@
 #include "keccak.h"
 #include "abi.h"
 #include "evm.h"
+#include "nops.h"
 
 #define TEXT ((const volatile unsigned char *)0x8000)
 #define ROWS 80
@@ -32,9 +33,11 @@ char file_buf[FILE_BUF_SIZE];
 char file_buf[FILE_BUF_SIZE] __attribute__((section(".filebuf")));
 #endif
 
-static void put(int c){ rv_ecall2(1,c,0,0); }
-static void put_str(const char *s){ while(*s) put(*s++); }
-static void put_hex_byte(uint8_t b){ const char *h="0123456789abcdef"; put(h[b>>4]); put(h[b&0xF]); }
+// Combined EVM/NEAR scratch (nops.h): one union, handlers exclusive.
+combi_scratch_t combi_scratch;
+void put(int c){ rv_ecall2(1,c,0,0); }
+void put_str(const char *s){ while(*s) put(*s++); }
+void put_hex_byte(uint8_t b){ const char *h="0123456789abcdef"; put(h[b>>4]); put(h[b&0xF]); }
 
 static char call_buf[1280];
 static int gather_call(void){
@@ -76,7 +79,7 @@ static int extract_param(const char *src, const char *param, char *out, size_t c
     return 0;
 }
 
-static int hex_nibble(char c){
+int hex_nibble(char c){
     if(c>='0'&&c<='9') return c-'0';
     if(c>='a'&&c<='f') return c-'a'+10;
     if(c>='A'&&c<='F') return c-'A'+10;
@@ -85,7 +88,7 @@ static int hex_nibble(char c){
 
 // Resolve an @file token to its hex content, or NULL if absent/malformed.
 // tok must be NUL-terminated (all call sites pass tmp copies). Bounded scan.
-static const char *file_arg(const char *tok){
+const char *file_arg(const char *tok){
     if(!tok || tok[0]!='@' || !tok[1]) return NULL;
     const char *want=tok+1;
     size_t off=0;
@@ -670,12 +673,12 @@ static void handle_run(const char *arg){
     unsigned long long chainid=strtoull(chainstr,&end,0);
     if(!end || *end){ put_str("error (bad chainid)\n"); return; }
 
-    static evm_t evm; // BSS, not stack (~13 KB)
-    if(evm_init(&evm, code, code_len, calldata, calldata_len,
+    evm_t *evm = &combi_scratch.evm; // shared scratch (nops.h)
+    if(evm_init(evm, code, code_len, calldata, calldata_len,
              &callvalue, &caller, (uint64_t)chainid, fixture, fixture_len)!=0){
         put_str("error (too big)\n"); return;
     }
-    int rc=evm_run(&evm);
+    int rc=evm_run(evm);
     if(rc==-2){ put_str("error (invalid opcode)\n"); return; }
     if(rc==-3){ put_str("error (stack)\n"); return; }
     if(rc==-4){ put_str("error (bad jump)\n"); return; }
@@ -687,34 +690,34 @@ static void handle_run(const char *arg){
     if(rc==-11){ put_str("error (log overflow)\n"); return; }
     if(rc==-12){ put_str("error (chain precompile)\n"); return; }
     if(rc<0){ put_str("error (evm)\n"); return; }
-    const uint8_t *ret=evm.mem+evm.ret_off;
-    char gasbuf[32]; snprintf(gasbuf,sizeof(gasbuf),"%llu", (unsigned long long)evm.gas_used);
-    if(evm.reverted){
+    const uint8_t *ret=evm->mem+evm->ret_off;
+    char gasbuf[32]; snprintf(gasbuf,sizeof(gasbuf),"%llu", (unsigned long long)evm->gas_used);
+    if(evm->reverted){
         put_str("REVERT 0x");
-        for(size_t i=0;i<evm.ret_len;i++) put_hex_byte(ret[i]);
+        for(size_t i=0;i<evm->ret_len;i++) put_hex_byte(ret[i]);
         put('\n'); put_str(gasbuf); put('\n');
         return;
     }
     put_str("0x");
-    for(size_t i=0;i<evm.ret_len;i++) put_hex_byte(ret[i]);
+    for(size_t i=0;i<evm->ret_len;i++) put_hex_byte(ret[i]);
     put('\n'); put_str(gasbuf); put('\n');
-    for(int i=0;i<evm.nlogs;i++){
-        char nb[16]; snprintf(nb,sizeof(nb),"LOG %d",evm.logs[i].ntopics);
+    for(int i=0;i<evm->nlogs;i++){
+        char nb[16]; snprintf(nb,sizeof(nb),"LOG %d",evm->logs[i].ntopics);
         put_str(nb);
-        for(int t=0;t<evm.logs[i].ntopics;t++){
+        for(int t=0;t<evm->logs[i].ntopics;t++){
             put(' ');
-            for(int b=0;b<32;b++) put_hex_byte(evm.logs[i].topics[t][b]);
+            for(int b=0;b<32;b++) put_hex_byte(evm->logs[i].topics[t][b]);
         }
         put(' ');
-        for(size_t b=0;b<evm.logs[i].data_len;b++) put_hex_byte(evm.logs[i].data[b]);
+        for(size_t b=0;b<evm->logs[i].data_len;b++) put_hex_byte(evm->logs[i].data[b]);
         put('\n');
     }
-    for(int i=0;i<evm.nslots;i++){
-        u256_t orig; evm_slot_orig(&evm,&evm.storage[i].key,&orig);
-        if(u256_eq(&orig,&evm.storage[i].val)) continue; // not dirty
+    for(int i=0;i<evm->nslots;i++){
+        u256_t orig; evm_slot_orig(evm,&evm->storage[i].key,&orig);
+        if(u256_eq(&orig,&evm->storage[i].val)) continue; // not dirty
         put_str("SLOT ");
-        put_u256_hex(&evm.storage[i].key); put(' ');
-        put_u256_hex(&evm.storage[i].val); put('\n');
+        put_u256_hex(&evm->storage[i].key); put(' ');
+        put_u256_hex(&evm->storage[i].val); put('\n');
     }
 }
 
@@ -748,6 +751,16 @@ static void handle_cmd(const char *line){
         else { put_str("error (unknown cmd)\n"); }
         return;
     }
+    if(strcmp(cmd,"near")==0){
+        while(isspace((unsigned char)*arg)) arg++;
+        char *sub_end=arg;
+        while(*sub_end && !isspace((unsigned char)*sub_end)) sub_end++;
+        *sub_end=0;
+        char sub[32]; cpy_cap(sub, arg, sizeof(sub));
+        arg=sub_end+1;
+        handle_near_cmd(sub, arg);
+        return;
+    }
     if(strcmp(cmd,"keccak")==0) handle_keccak(arg);
     else if(strcmp(cmd,"selector")==0) handle_selector(arg);
     else if(strcmp(cmd,"encode")==0) handle_encode(arg);
@@ -756,6 +769,17 @@ static void handle_cmd(const char *line){
     else if(strcmp(cmd,"create")==0) handle_create(arg);
     else if(strcmp(cmd,"create2")==0) handle_create2(arg);
     else if(strcmp(cmd,"run")==0) handle_run(arg);
+    else if(strcmp(cmd,"sha256")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"b58")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"amount")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"ui")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"borsh")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"intents")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"challenge")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"webauthn")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"p256acct")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"1click")==0) handle_near_cmd(cmd, arg);
+    else if(strcmp(cmd,"help")==0) handle_near_help();
     else { put_str("error (unknown cmd)\n"); }
 }
 

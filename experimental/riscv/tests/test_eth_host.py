@@ -42,7 +42,9 @@ def fuzzbin(tmp_path_factory):
     assert r.returncode == 0, r.stderr[-2000:]
     srcs = [MAIN, ETH / "eth.c", ETH / "abi.c", ETH / "u256.c",
             ETH / "keccak.c", ETH / "evm.c", ETH / "builtins.c",
-            ETH / "xkcp" / "KeccakP-1600-inplace32BI.c"]
+            ETH / "xkcp" / "KeccakP-1600-inplace32BI.c",
+            ETH / "nops.c", ETH / "u128.c", ETH / "b58.c",
+            ETH / "borsh.c", ETH / "conte" / "sha256.c"]
     missing = [str(s) for s in srcs if not s.exists()]
     assert not missing, missing
     exe = d / "fuzz"
