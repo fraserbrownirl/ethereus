@@ -1922,6 +1922,8 @@ def _rand_nested_scalar_text(rng: random.Random, nd: _AbiNode):
         return _rand_scalar_arg(rng, _node_type_str(nd)), False
     if rng.random() < 0.6:
         s = "".join(rng.choice(_NESTED_STR_PLAIN) for _ in range(rng.randint(0, 24)))
+        if s == "":
+            return '""', True  # bare empty renders as nothing: ("",) -> ()
         return s, False
     for _ in range(10):
         s = "".join(rng.choice(_NESTED_STR_WILD) for _ in range(rng.randint(0, 24)))
@@ -2420,6 +2422,16 @@ def _audit_scalar_edges(tp: str):
     raise AssertionError(tp)
 
 
+def _transport_ok(text: str) -> bool:
+    """Whether text survives the top-level splitter inline (firmware and
+    oracle splitters are bracket-aware but not quote-aware, so a nested
+    string with unbalanced brackets/closers breaks the arg split on both
+    sides identically). Untransportable renders are fault-kind: still
+    agreement-checked, but exempt from the valid-kind completeness assert."""
+    _, err = _split_encode_args(_fmt_arg(text), 1)
+    return err is None
+
+
 def _audit_encode_cases(tag: str, tp: str, rng: random.Random):
     """200 (cmd, oracle, kind) encode cases for one type."""
     nd, r = _parse_abi_type(tp)
@@ -2456,6 +2468,8 @@ def _audit_encode_cases(tag: str, tp: str, rng: random.Random):
         for shape in ("[1,2", "1,2]", "(1,2", "1,2)", "[[1]]", "((1))"):
             edges.append((shape, "fault"))
     for text, kind in edges:
+        if kind == "valid" and not _transport_ok(text):
+            kind = "fault"
         cmd = f"encode f{re.sub(r'[^A-Za-z0-9_]', '_', tag)}({tp}) " + _fmt_arg(text)
         if len(cmd) + 1 > 2048:
             continue
@@ -2488,6 +2502,8 @@ def _audit_encode_cases(tag: str, tp: str, rng: random.Random):
                     kind = "fault"
             if len(text) > 250:
                 continue
+        if kind == "valid" and not _transport_ok(text):
+            kind = "fault"
         cmd = f"encode fa({tp}) " + _fmt_arg(text)
         if len(cmd) + 1 > 2048:
             continue
@@ -2532,8 +2548,10 @@ def _audit_decode_cases(tag: str, tp: str, rng: random.Random):
     return out
 
 
-def audit_cases(only_tag=None):
-    """Yield (tag, op, cmd, oracle, kind) for the whole per-type audit."""
+def audit_cases(only_tag=None, shard=None):
+    """Yield (tag, op, cmd, oracle, kind) for the whole per-type audit.
+    shard=(i,n): only tags with index%n==i (parallel sharding; per-tag RNG
+    uses the global index, so sharded cases are identical to unsharded)."""
     seen = set()
     for tag, tp in _audit_types():
         nm = "f" + re.sub(r"[^A-Za-z0-9_]", "_", tag)
@@ -2542,6 +2560,8 @@ def audit_cases(only_tag=None):
     for ti, (tag, tp) in enumerate(_audit_types()):
         if only_tag is not None and tag != only_tag:
             continue
+        if shard is not None and ti % shard[1] != shard[0]:
+            continue
         rng = random.Random(0xAB17 + ti)
         for cmd, oracle, kind in _audit_encode_cases(tag, tp, rng):
             yield (tag, "encode", cmd, oracle, kind)
@@ -2549,13 +2569,13 @@ def audit_cases(only_tag=None):
             yield (tag, "decode", cmd, oracle, kind)
 
 
-def run_audit(elf=None, verbose=False, only_tag=None):
+def run_audit(elf=None, verbose=False, only_tag=None, shard=None):
     """The per-type audit on the reference machine, unfiltered. Returns
     (fails, total, per_tag). Asserts valid kinds succeed (completeness)."""
     fails, total = 0, 0
     per_tag: dict = {}
     instr = [0, 0]
-    for tag, op, cmd, oracle, kind in audit_cases(only_tag):
+    for tag, op, cmd, oracle, kind in audit_cases(only_tag, shard):
         total += 1
         if kind == "valid":
             assert not oracle.startswith("error"), (tag, cmd, oracle)
@@ -2777,6 +2797,7 @@ def main():
     ap.add_argument("--elf", type=str, default=None, help="firmware image to test instead of tests/data/rv/eth.elf")
     ap.add_argument("--audit", action="store_true", help="per-type ABI audit: 200 encode + 200 decode oracle cases per type, unfiltered")
     ap.add_argument("--audit-tag", type=str, default=None, help="with --audit: run one tag only (e.g. bool, uint8, 'fixed:uint8[64]')")
+    ap.add_argument("--audit-shard", type=str, default=None, help="with --audit: run shard I/N only (e.g. 0/4); cases identical to unsharded")
     args = ap.parse_args()
     if args.elf:
         global ELF
@@ -2784,7 +2805,12 @@ def main():
 
     if args.audit:
         t0 = time.time()
-        fails, total, per_tag, instr = run_audit(only_tag=args.audit_tag)
+        shard = None
+        if args.audit_shard:
+            i, n = args.audit_shard.split("/")
+            shard = (int(i), int(n))
+            assert 0 <= shard[0] < shard[1], args.audit_shard
+        fails, total, per_tag, instr = run_audit(only_tag=args.audit_tag, shard=shard)
         for tag in sorted(per_tag):
             n, f = per_tag[tag]
             print(f"  {tag:28} {n:4} cases  {f} fail")
