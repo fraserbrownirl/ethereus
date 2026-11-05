@@ -2358,7 +2358,10 @@ def _audit_types():
     for n in _ABI_BYTESN_ALL:
         out.append((f"bytes{n}", f"bytes{n}"))
     out += [("bytes", "bytes"), ("string", "string")]
-    for t in ["uint8[1]", "uint8[64]", "uint256[3]", "int16[4]", "address[2]",
+    # Width cap: a fixed uint8[64] blob (2048 bytes) fits neither eth_in
+    # (2048) nor file_buf (4096 hex chars + overhead), so its decode side
+    # livelocked the generator. 16 slots still exercises multi-slot decode.
+    for t in ["uint8[1]", "uint8[16]", "uint256[3]", "int16[4]", "address[2]",
               "bool[5]", "bytes1[3]", "bytes20[2]", "(uint8,bool)[3]", "string[2]"]:
         out.append((f"fixed:{t}", t))
     for t in ["uint8[]", "uint256[]", "bool[]", "address[]", "bytes[]", "string[]",
@@ -2476,7 +2479,12 @@ def _audit_encode_cases(tag: str, tp: str, rng: random.Random):
         out.append((cmd, expected(cmd), kind))
         if len(out) >= _AUDIT_N:
             return out
+    attempts = 0
     while len(out) < _AUDIT_N:
+        attempts += 1
+        # Livelock guard (cf. decode_cases): a blob wider than eth_in
+        # (e.g. fixed uint8[64]) used to retry forever. Fail loud.
+        assert attempts <= _AUDIT_N * 50 + 500, ("audit encode livelock", tag)
         if nd.kind not in ("arr", "tup"):
             text = _rand_scalar_arg(rng, tp)
             kind = "valid"
@@ -2525,7 +2533,10 @@ def _audit_decode_cases(tag: str, tp: str, rng: random.Random):
         cmd = f"decode {tp} 0x{blob}"
         if len(cmd) + 1 <= 2048:
             out.append((cmd, expected(cmd), "valid"))
+    attempts = 0
     while len(out) < _AUDIT_N:
+        attempts += 1
+        assert attempts <= _AUDIT_N * 50 + 500, ("audit decode livelock", tag)
         v = _rand_native(rng, nd)
         try:
             data = bytearray(_abi_encode([tp], [v]))
@@ -2796,7 +2807,7 @@ def main():
     ap.add_argument("--no-window", action="store_true", help="also run cases over the 80-token window, as eth_in allows")
     ap.add_argument("--elf", type=str, default=None, help="firmware image to test instead of tests/data/rv/eth.elf")
     ap.add_argument("--audit", action="store_true", help="per-type ABI audit: 200 encode + 200 decode oracle cases per type, unfiltered")
-    ap.add_argument("--audit-tag", type=str, default=None, help="with --audit: run one tag only (e.g. bool, uint8, 'fixed:uint8[64]')")
+    ap.add_argument("--audit-tag", type=str, default=None, help="with --audit: run one tag only (e.g. bool, uint8, 'fixed:uint8[16]')")
     ap.add_argument("--audit-shard", type=str, default=None, help="with --audit: run shard I/N only (e.g. 0/4); cases identical to unsharded")
     args = ap.parse_args()
     if args.elf:
