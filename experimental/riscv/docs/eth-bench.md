@@ -113,7 +113,10 @@ a miss costs ~24.8k (one keccak). `encode transfer(address,uint256) …` =
 
 `eth.py --audit` (branch `abi-types-fix`): every scalar width plus composite
 groups, 200 encode + 200 decode oracle cases per type, run unfiltered on
-`ref.py` against `eth_abi` as oracle (RESULTS-TBD). The v1 scope gate is
+`ref.py` against `eth_abi` as oracle: 137 tags × 400 cases = 54,800 cases
+(27,400 encode + 27,400 decode), 0 mismatches (4 shards, identical cases
+to unsharded; run on the committed image). Encode 693,433,450 instr
+(~25.3k/case), decode 324,018,624 instr (~11.8k/case). The v1 scope gate is
 gone: dynamic arrays, tuples (nested), and multi-dimensional arrays are
 supported; only fixed-point stays `error (unsupported type)`.
 
