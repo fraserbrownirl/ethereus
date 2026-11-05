@@ -1412,7 +1412,7 @@ def expected_decode(arg: str) -> str:
     t = hexd.strip(_WS)
     if t[:2] in ("0x", "0X"):
         t = t[2:]
-    if len(t) > 16384:
+    if len(t) > 4096:  # firmware cap (abi.c hex_to_bytes); unreachable via cmd/file
         return "error (hex too long)\n"
     if len(t) % 2:
         return "error (odd hex)\n"

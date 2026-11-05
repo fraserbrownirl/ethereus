@@ -103,6 +103,22 @@ def test_bridge_session_reference(cmd):
     assert _session_value(cmd) == want
 
 
+@pytest.mark.parametrize("cmd", [
+    # ABI through the bridge (abi-types-fix): nested composites used ~31KB
+    # of the 32KB stack and wrapped (store-out-of-range fault) before the
+    # scratch-frame cuts. All fit the 80-token window (asserted).
+    "encode f(((uint8,bool),string[])) '((254,1),[g,\"kr\",w])'",
+    "encode f((uint8,(bool,(string)))) '(147,(1,(q7)))'",
+    "encode f(bool[]) [true,false,1]",
+    "encode f(string) hello",
+    "decode uint256 0x" + "ab" * 32,
+])
+def test_bridge_session_abi_nested(cmd):
+    ntok, _ = eth.captured_size(cmd)
+    assert ntok <= eth.CAP_TOKENS
+    assert _session_value(cmd) == eth.expected(cmd)
+
+
 SELECTOR_VECTORS = [
     # (sig, selector) — independently known values, not from the generator
     ("transfer(address,uint256)", "0xa9059cbb\n"),

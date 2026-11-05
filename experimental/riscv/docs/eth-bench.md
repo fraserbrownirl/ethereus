@@ -143,10 +143,12 @@ in order, then formats, so `out too small` always loses to a value error.
 
 Unreachable inline (covered by file tests where reachable at all): `out too
 small` both ops (255-char args / eth_in 2048 bound inline shapes below the
-4096 buffers), `hex too long` and `bytes too long` (defense-only: file_buf
-is 4 KB, both caps are 8 KB+). `array elem too long` / `tuple elem too long`
-(512) are file-only. A nested string with both quote kinds and unbalanced
-closers cannot be transported inline (top-level splitter limit); @file only.
+4096 buffers), `hex too long` (4096 chars) and `bytes too long` (2048 bytes;
+both caps were 16384/8192 before the stack-wrap fix below, still
+defense-only: file_buf is 4 KB so neither trips). `array elem too long` /
+`tuple elem too long` (512) are file-only. A nested string with both quote
+kinds and unbalanced closers cannot be transported inline (top-level
+splitter limit); @file only.
 
 Broken types found by the audit (all fixed): dynamic arrays and tuples of
 every shape incl. `bool[]` (the reported eth-evals failure); multi-dim
@@ -155,6 +157,21 @@ count slot high bytes ignored (eth_abi rejects), bytes/string tail padding
 unchecked (eth_abi validates it), short `bytesN` answering instead of
 erroring (now exactly `bad bytes`; eth_abi right-pads, so the firmware is
 stricter by design and the xcheck probes the too-long case only).
+
+Stack-wrap fix (same branch): the newly accepted nested composites used up
+to ~31 KB of the 32 KB stack on the bridge image and wrapped below zero
+(`store out of range` fault) on depth-3 dynamic nests — the v1 scope gate
+had rejected those inputs before the deep frames ran, so fw-v02 never
+tripped it. Fixes, all behavior-preserving (caps stay unreachable): the two
+8 KB scratch frames → 2 KB (`enc_bytes_tail` tmp, `abi_decode` data; hex
+cap 16384 → 4096 chars); `handle_cmd`/`handle_decode` tmp 4096 → 2048;
+bridge `cmdline`/`first` 2048 → 1280; the 513-byte scalar scratch split out
+of recursive `enc_tail` (noinline). Worst bridge encode is now ~23.5 KB
+(depth-3 dynamic nest; 8.5 KB margin); depth 6+ never reaches recursion
+(the 80-token window refuses first). Gate-2 bridge sessions: 1280 ABI
+encode/decode sessions on the committed bridge image, 0 fail (`/tmp/
+gate2_bridge.py`; models the row-80 clamp: over-80-token calls run iff the
+first 79 tokens plus the last still hold `</parameter>`).
 
 ## Gate 1 — EVM: built-in ERC-20 + AMM (2026-11-01, PASS)
 
@@ -374,10 +391,11 @@ hex-in/hex-out totals 8,499 at max width — 1.9× cheaper than dec-in/dec-out
 
 On branch `abi-types-fix` (2026-11-05): recursive ABI codec — dynamic
 arrays, nested tuples, multi-dim arrays; full-width offset/length/count
-reads; tail-padding validation. `.text` 148,052 B (`eth.elf`), 153,604 B
-(`eth-bridge.elf`). Section sha256 (prefix): `eth.elf` text `8200b423…`,
-rodata `f9714015…`, data `af0e1f21…`; `eth-bridge.elf` text `8b8c4a6c…`,
-rodata `52c09e66…`, data `a5fa6530…`.
+reads; tail-padding validation; stack-wrap fix (8 KB scratch frames →
+2 KB, tmp/cmdline shrinks, scalar-tail split). `.text`+`.rodata` 148,200 B
+(`eth.elf`), 153,528 B (`eth-bridge.elf`). Section sha256 (prefix):
+`eth.elf` text `60b7da1b…`, rodata `315486f2…`, data `081e76e6…`;
+`eth-bridge.elf` text `6f354ac7…`, rodata `c506157e…`, data `3a37815d…`.
 
 On branch `abi-wrap-fix` (not yet on main, 2026-11-02): `eth-bridge.elf` `6d41d92b4aef53ba1a0979938a98698ea12386d6965440dd466f68a9475eaed1`, `eth.elf` `e4616ca863f9f798b6a4200e0d08c4e1c5598a81ff2c0ce60d20234666c79879`: `decode` of bytes and string checks dynamic offsets and lengths in subtraction form; `off + 32` wrapped for offsets near 2^32 and read before the buffer.
 

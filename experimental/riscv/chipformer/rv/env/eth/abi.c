@@ -677,19 +677,29 @@ static int enc_level(tpool_t *pl, int ni, const char *in, size_t ilen, int count
 static int enc_bytes_tail(const char *text, size_t tlen, int is_str,
                           uint8_t *out, size_t cap, size_t *tail, char *errbuf, size_t errlen); // fwd
 
+// Split out so recursive composite frames never carry the 513-byte scalar
+// scratch (same wrap fix as the 8KB hex scratch below): composite levels
+// recurse through enc_tail -> enc_composite_tail only. noinline: a single
+// caller would otherwise inline the scratch back into the recursive frame.
+__attribute__((noinline))
+static int enc_scalar_tail(tpool_t *pl, int ni, const char *t, size_t n, int top, int parent_is_tup,
+                           uint8_t *out, size_t cap, size_t *tail, char *errbuf, size_t errlen){
+    tyn_t *nd=&pl->n[ni];
+    const char *text=t; size_t tlen=n; char tbuf[513];
+    if(!top){
+        if(proc_scalar_span(t,n,parent_is_tup,NULL,tbuf,&tlen,errbuf,errlen)!=0) return -1;
+        text=tbuf;
+    } else {
+        tlen=strlen(text);
+    }
+    return enc_bytes_tail(text, tlen, nd->c==TY_STR, out, cap, tail, errbuf, errlen);
+}
+
 static int enc_tail(tpool_t *pl, int ni, const char *t, size_t n, int top, int parent_is_tup, size_t tc,
                     uint8_t *out, size_t cap, size_t *tail, char *errbuf, size_t errlen){
     tyn_t *nd=&pl->n[ni];
-    if(nd->c==TY_BYTES || nd->c==TY_STR){
-        const char *text=t; size_t tlen=n; char tbuf[513];
-        if(!top){
-            if(proc_scalar_span(t,n,parent_is_tup,NULL,tbuf,&tlen,errbuf,errlen)!=0) return -1;
-            text=tbuf;
-        } else {
-            tlen=strlen(text);
-        }
-        return enc_bytes_tail(text, tlen, nd->c==TY_STR, out, cap, tail, errbuf, errlen);
-    }
+    if(nd->c==TY_BYTES || nd->c==TY_STR)
+        return enc_scalar_tail(pl,ni,t,n,top,parent_is_tup,out,cap,tail,errbuf,errlen);
     trim_span(&t,&n);
     if(!top) strip1_span(&t,&n);
     return enc_composite_tail(pl, ni, t, n, tc, out, cap, tail, errbuf, errlen);
@@ -702,7 +712,12 @@ static int enc_bytes_tail(const char *text, size_t tlen, int is_str,
                           uint8_t *out, size_t cap, size_t *tail, char *errbuf, size_t errlen){
         size_t data_len=0;
         const uint8_t *data_bytes=NULL;
-        uint8_t tmp[8192];
+        // 2048, not 8192: the longest hex that can arrive is ~4093 chars
+        // (file_buf 4K, one pair), i.e. 2046 bytes. The old 8KB frame plus
+        // handle_encode's ~12KB wrapped the 32KB stack on nested composites
+        // in the bridge image (store-out-of-range fault). "bytes too long"
+        // stays unreachable on every path.
+        uint8_t tmp[2048];
         if(is_str){
             data_len=tlen;
             data_bytes=(const uint8_t*)text;
@@ -828,7 +843,7 @@ static int hex_to_bytes(const char *hex, uint8_t *out, size_t *out_len, char *er
     if(hex[0]=='0'&&(hex[1]=='x'||hex[1]=='X')) hex+=2;
     size_t len=strlen(hex);
     while(len>0 && isspace((unsigned char)hex[len-1])) len--;
-    if(len > 16384){ set_err(errbuf,errlen,"hex too long"); return -1; }
+    if(len > 4096){ set_err(errbuf,errlen,"hex too long"); return -1; }
     if(len%2!=0){ set_err(errbuf,errlen,"odd hex"); return -1; }
     for(size_t i=0;i<len/2;i++){
         int hi=hex_nib(hex[i*2]), lo=hex_nib(hex[i*2+1]);
@@ -1173,7 +1188,10 @@ int abi_decode(const char *types, const char *hexdata, char *out_lines, size_t o
         if(ni<0){ set_err(errbuf,errlen,parse_reason(ni)); return -1; }
         thy[i]=head_slots(&pl,ni);
     }
-    uint8_t data[8192]; size_t dlen=0;
+    // 2048, not 8192: hex_to_bytes caps input at 4096 chars (2048 bytes);
+    // longest reachable input is ~4093 file chars. Same stack-wrap fix as
+    // enc_bytes_tail's tmp. "hex too long" stays unreachable on every path.
+    uint8_t data[2048]; size_t dlen=0;
     if(hex_to_bytes(hexdata, data, &dlen, errbuf, errlen)!=0) return -1;
     if(dlen%32!=0){ set_err(errbuf,errlen,"bad data"); return -1; }
     size_t head_slots_total=0;
