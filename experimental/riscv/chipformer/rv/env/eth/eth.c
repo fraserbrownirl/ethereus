@@ -192,7 +192,9 @@ static void handle_encode(const char *arg){
     char *s=tmp; while(isspace((unsigned char)*s)) s++;
     char *lp=strchr(s,'(');
     if(!lp){ put_str("error (bad encode)\n"); return; }
-    char *rp=strchr(lp,')');
+    // Depth-matched close: tuple types nest parens inside the sig.
+    char *rp=NULL;
+    { int dd=0; for(char *c=lp;*c;c++){ if(*c=='(') dd++; else if(*c==')'){ dd--; if(dd==0){ rp=c; break; } } } }
     if(!rp){ put_str("error (bad encode)\n"); return; }
     size_t siglen = rp - s +1;
     if(siglen >= 512){ put_str("error (bad sig)\n"); return; }
@@ -218,11 +220,12 @@ static void handle_encode(const char *arg){
                 if(bi==255 && *p!=q){ put_str("error (arg too long)\n"); return; }
                 if(*p==q) p++; buf[bi]=0;
             } else {
-                // Bracket-aware: array args "[1,2,3]" survive unquoted.
+                // Bracket-aware: array args "[1,2,3]" and tuple args
+                // "(1,2)" survive unquoted; one shared depth counter.
                 int depth=0;
                 while(*p && bi<255){
-                    if(*p=='[') depth++;
-                    else if(*p==']' && depth>0) depth--;
+                    if(*p=='['||*p=='(') depth++;
+                    else if((*p==']'||*p==')') && depth>0) depth--;
                     else if(depth==0 && (isspace((unsigned char)*p) || *p==',')) break;
                     buf[bi++]=*p++;
                 }

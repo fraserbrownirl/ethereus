@@ -109,6 +109,53 @@ see `env/eth/selectors.verify.log`): demo prompts hit 25/25 at ~1.9k instr;
 a miss costs ~24.8k (one keccak). `encode transfer(address,uint256) …` =
 9,693 instr on a cache hit vs ~27k on a miss.
 
+## Gate 1 — ABI v2: full type audit (2026-11-05, PASS)
+
+`eth.py --audit` (branch `abi-types-fix`): every scalar width plus composite
+groups, 200 encode + 200 decode oracle cases per type, run unfiltered on
+`ref.py` against `eth_abi` as oracle (RESULTS-TBD). The v1 scope gate is
+gone: dynamic arrays, tuples (nested), and multi-dimensional arrays are
+supported; only fixed-point stays `error (unsupported type)`.
+
+Value syntax (encode args): scalars as before; arrays `[v1,..,vn]` (empty
+`[]` only for dynamic); tuples `(v1,..,vn)`. Element splitting is
+bracket/paren/quote aware with backslash escapes; nested elements strip one
+quote layer and process `\" \' \\ \n \r \t \xNN` (`\xNN` = U+00NN, UTF-8).
+A NUL byte in a nested scalar is that kind's lexical error; in a nested
+string/bytes it is content (explicit lengths throughout).
+
+Decode output: top-level scalars as before; a top-level fixed array of
+static scalars keeps one line per element; every other composite prints one
+bracketed line (`[..]` arrays, `(..)` tuples). Nested strings print quoted
+with escapes; top-level strings print raw unless they hold a control byte
+(a NUL would truncate the C string), in which case quoted too.
+
+New reasons: `bad tuple`, `tuple len`, `tuple elem too long`, `too deep`
+(nesting past 16 levels). Fixed arrays of dynamics carry no length slot
+(the length is in the type); dynamic-array element offsets are relative to
+the element sequence, per the ABI spec (both pinned against eth_abi after
+getting them wrong once each).
+
+Error precedence (encode): types in order, head capacity, static top-level
+args in order (depth-first inside each), dynamic top-level args in order
+(depth-first, capacity per append). Decode validates everything depth-first
+in order, then formats, so `out too small` always loses to a value error.
+
+Unreachable inline (covered by file tests where reachable at all): `out too
+small` both ops (255-char args / eth_in 2048 bound inline shapes below the
+4096 buffers), `hex too long` and `bytes too long` (defense-only: file_buf
+is 4 KB, both caps are 8 KB+). `array elem too long` / `tuple elem too long`
+(512) are file-only. A nested string with both quote kinds and unbalanced
+closers cannot be transported inline (top-level splitter limit); @file only.
+
+Broken types found by the audit (all fixed): dynamic arrays and tuples of
+every shape incl. `bool[]` (the reported eth-evals failure); multi-dim
+arrays; plus three latent bugs the old fuzz never reached — offset/length/
+count slot high bytes ignored (eth_abi rejects), bytes/string tail padding
+unchecked (eth_abi validates it), short `bytesN` answering instead of
+erroring (now exactly `bad bytes`; eth_abi right-pads, so the firmware is
+stricter by design and the xcheck probes the too-long case only).
+
 ## Gate 1 — EVM: built-in ERC-20 + AMM (2026-11-01, PASS)
 
 `tests/test_rv_evm.py`: 12 cases through the RV firmware vs py-evm
@@ -324,6 +371,13 @@ hex-in/hex-out totals 8,499 at max width — 1.9× cheaper than dec-in/dec-out
    unaligned call sites. Other string fns are byte-wise.
 
 ## Firmware sizes
+
+On branch `abi-types-fix` (2026-11-05): recursive ABI codec — dynamic
+arrays, nested tuples, multi-dim arrays; full-width offset/length/count
+reads; tail-padding validation. `.text` 148,052 B (`eth.elf`), 153,604 B
+(`eth-bridge.elf`). Section sha256 (prefix): `eth.elf` text `8200b423…`,
+rodata `f9714015…`, data `af0e1f21…`; `eth-bridge.elf` text `8b8c4a6c…`,
+rodata `52c09e66…`, data `a5fa6530…`.
 
 On branch `abi-wrap-fix` (not yet on main, 2026-11-02): `eth-bridge.elf` `6d41d92b4aef53ba1a0979938a98698ea12386d6965440dd466f68a9475eaed1`, `eth.elf` `e4616ca863f9f798b6a4200e0d08c4e1c5598a81ff2c0ce60d20234666c79879`: `decode` of bytes and string checks dynamic offsets and lengths in subtraction form; `off + 32` wrapped for offsets near 2^32 and read before the buffer.
 
