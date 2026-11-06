@@ -519,3 +519,27 @@ combined bridge image via `CHIPFORMER_BRIDGE_ELF` (+
 `CHIPFORMER_CMD_PREFIX` for sol/stellar): sol 29, near 31, stellar 16
 passed. Lane `--prefix`/env-hook edits are behavior-neutral by
 default (tiny default-path shards re-passed on the lane images).
+
+## Demo-call costs on the all-chains image (measured 2026-11-06)
+
+Per-call instructions, trace tokens (`ref.trace_stats`), and estimated
+Mac time at 2,500 trace tokens/s, on `tests/data/rv/eth.elf` @`80526dd`
+via ref.py (measure-only; outputs assert-equal to the live oracles).
+x402 rows run the recorded-13..20 fixtures as the gate does (derived
+fulfilling tx through `@mocktx`, `x402 check @mocktx <recip> <mint>
+<amount> <dec>`); the two clusters reflect fixture tx shape (the
+heavier five carry extra instructions to decode).
+
+| call | instr | trace tokens | ~Mac s |
+| --- | --- | --- | --- |
+| x402 recorded-13 | 136,955 | 208,166 | 83.3 |
+| x402 recorded-14 | 234,955 | 366,726 | 146.7 |
+| x402 recorded-15 | 237,783 | 369,453 | 147.8 |
+| x402 recorded-16 | 138,089 | 209,544 | 83.8 |
+| x402 recorded-17 | 231,068 | 362,426 | 145.0 |
+| x402 recorded-18 | 234,813 | 366,123 | 146.5 |
+| x402 recorded-19 | 140,237 | 211,874 | 84.7 |
+| x402 recorded-20 | 231,098 | 361,929 | 144.8 |
+| `ix token.transfer_checked system token usdc system 1000 6` | 28,252 | 38,197 | 15.3 |
+| `ata system usdc` | 112,603 | 178,658 | 71.5 |
+| QR V3 `solana:1111111111111111111111111?amount=1` (41 B, `qr v3 29`) | 923,050 | 1,085,532 | 434.2 |
