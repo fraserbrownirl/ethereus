@@ -447,3 +447,75 @@ One flipped bit in a keccak round constant, built from a scratch copy, must fail
 `tests/test_rv_errors.py` sends malformed input to every command, log `docs/logs/malformed-input.log`. No input crashes, hangs or prints non-text. Six forms answer instead of giving an error, and the oracle agrees with each: bare `keccak`, a `u256` literal above 2**256 which wraps silently, `selector` without a full signature (three forms), and a short `bytes32` in `encode`. The ELF now rejects them, asserted as errors and not compared (rule 5), with a 576-case boundary slice in gate 1.
 
 `chipformer/rv/eth.py` now exits 1 on a mismatch and takes `--elf`. Before this it exited 0 on `GATE 1 FAIL`, so read the printed verdict on any earlier log.
+
+## Gate 1+2 — all-chains combined image (2026-11-06, PASS)
+
+Branch `all-chains` (from eth-near `ccc182f`): one image with eth ops,
+NEAR ops (`nops.c`), sol ops (`solops.c`, from sol-demo `9791e2b`,
+including the x402 SVM check) and stellar ops (`stellarops.c`, from
+qr-ops `5d20493`: XDR, StrKey, auth-entry hash, SEP-41 amounts, QR).
+Shared code exists once: SHA-256 (conte), keccak (xkcp+riscvcrypto),
+base58, base32 stays stellar-local, u128/u256 bigint, the JSON walker
+in nops.c, borsh. Sol-local additions: `curve_mono.c`, `jacobi.c`,
+`names.h` (the 11 pinned program IDs). Static buffers share one
+`combi_scratch` union (nops.h), handlers exclusive.
+
+Dispatch: bare eth ops and bare NEAR aliases as in eth-near; sol ops
+under `sol ...`, stellar ops under `stellar ...` only (bare
+sha256/b58/amount/ui/borsh stay NEAR — the sol/stellar forms differ
+behaviorally). The lane entries split the sub-line themselves.
+
+Images (committed under tests/data/rv/):
+
+| image | sha256 | .text / 262144 | .rodata / 131072 | RAM / 32768 |
+| --- | --- | --- | --- | --- |
+| `eth.elf` | `47c2be6b…0c7ece` | 250,996 (11,148 head) | 30,840 | 27,788 (~27.1 KB) |
+| `eth-bridge.elf` | `3bc277a5…09ddd` | 256,484 (5,660 head) | 30,936 | 29,068 (~28.4 KB) |
+
+(RAM = .ethin 2048 + .filebuf 4096 + .data 68 + .bss.)
+
+Fit report (no functionality cut): at -O2 throughout, plain fits
+(258,596) but the bridge overflows ROM by 2,044 bytes (264,188 vs
+262,144). Largest new functions (bridge .text): stellar `xe_val` 5,380
+(XDR val encode), sol `handle_ix` 5,740, sol `handle_uint` 5,068,
+stellar `xd_val` 3,652, sol `handle_x402` 4,152 — all gate-covered.
+Fix: `solops.c` + `curve_mono.c` build `-Os` (saves ~5 KB, behavior
+identical, re-proved by the sol gate set); `stellarops.c` stays -O2
+so the QR instruction budget keeps its margin.
+
+Stack fixes (both found as bad-jump faults on gate inputs): (1) the
+lane 2048-byte stack copies (sol dispatch line, 7 handler tmps,
+strkey tmp) moved into the union — `sol_line` aliases `borsh_bin`
+and shares `htmp`, `stkey_tmp` aliases xdr `bb`, all with documented
+exclusivity and `_Static_assert` size pins; the union stays
+stellar-bound at 17,098 bytes, RAM unchanged. (2) eth dispatch went
+zero-copy: `handle_cmd` splits in place in eth_in and the bridge
+extracts the capture into eth_in (cleared after, spill flag exact),
+removing ~3.3 KB of bridge frames; bridge stack now peaks ~700 B
+against ~3.4 KB of room.
+
+Gate 1 (ref.py, 0 mismatches everywhere; lane harnesses with `--elf`,
+sol/stellar with `--prefix` since their bare ops collide):
+
+- eth 17,019: `eth.py --cases 2000 --seed 0
+  --only keccak,u256,selector,encode,decode,create`
+  (10,745 fuzz + 6,274 unary/wrap/boundary).
+- NEAR 2,496: `near.py --cases 200 --seed 0 --no-window`
+  (11 ops x 200 + 296 boundary).
+- sol 31,660 runs covering the 30,325 + 557 sets: P1 `--cases 2000
+  --seed 0`, P2 `--cases 2000 --seed 1 --only key,pda,seed,ata`, P3
+  `--cases 2000 --seed 2 --only disc,borsh_enc,borsh_dec,ix,fee,rent`,
+  x402 `--cases 200 --seed 0 --only x402 --no-window` (each plus the
+  full 365-case boundary slice, unfiltered by design).
+- stellar 2,962 runs covering the 2,038 + 879 sets: `--cases 200
+  --seed 0 --no-window` and `--cases 200
+  --only qr_b1,qr_b2,qr_b3 --seed 0 --no-window` (each plus the full
+  281-case boundary slice).
+
+Gate 2 (bridge sessions on ref.py, IR replay clean): main suites
+`test_rv_eth.py + test_rv_eth_alias.py + test_rv_evm.py +
+test_rv_filebuf.py` (116 passed) plus lane bridge suites against the
+combined bridge image via `CHIPFORMER_BRIDGE_ELF` (+
+`CHIPFORMER_CMD_PREFIX` for sol/stellar): sol 29, near 31, stellar 16
+passed. Lane `--prefix`/env-hook edits are behavior-neutral by
+default (tiny default-path shards re-passed on the lane images).

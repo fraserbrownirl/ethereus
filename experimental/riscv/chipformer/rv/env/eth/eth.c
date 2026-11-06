@@ -722,11 +722,12 @@ static void handle_run(const char *arg){
 }
 
 static void handle_cmd(const char *line){
-    // 2048, not 4096: firmware inputs are eth_in (2048) or call_buf (1280);
-    // the handlers copy again anyway. Saves 2KB of stack floor (bridge
-    // encodes ran at ~31KB of 32KB and wrapped on nested tuples).
-    char tmp[2048]; cpy_cap(tmp, line, sizeof(tmp));
-    char *p=tmp;
+    // Zero-copy: split in place. Every caller passes a writable per-run
+    // buffer (eth_in in all firmware paths; a scratch line on the host),
+    // so no 2048-byte stack copy is needed. Saves 2KB of stack floor:
+    // with the combined image's .bss, main+handle_cmd+handler frames
+    // reached written high-bss (POW10_39) and clobbered saved ra.
+    char *p=(char*)line;
     while(isspace((unsigned char)*p)) p++;
     char *cmd_end=p;
     while(*cmd_end && !isspace((unsigned char)*cmd_end)) cmd_end++;
@@ -761,6 +762,11 @@ static void handle_cmd(const char *line){
         handle_near_cmd(sub, arg);
         return;
     }
+    // all-chains: sol/stellar ops dispatch under their prefix only (bare
+    // sha256/b58/amount/ui/borsh stay NEAR — the sol/stellar forms differ).
+    // The lane entries split the sub-line themselves.
+    if(strcmp(cmd,"sol")==0){ handle_sol_cmd(arg); return; }
+    if(strcmp(cmd,"stellar")==0){ handle_stellar_cmd(arg); return; }
     if(strcmp(cmd,"keccak")==0) handle_keccak(arg);
     else if(strcmp(cmd,"selector")==0) handle_selector(arg);
     else if(strcmp(cmd,"encode")==0) handle_encode(arg);
@@ -809,13 +815,15 @@ int main(void){
             if(n==-2) put_str("error (too long)\n");
             else put_str("error\n");
         } else {
-            // 1280: both buffers receive slices of call_buf (1280), never
-            // more. Saves ~0.75KB of bridge stack floor (same wrap fix).
-            char cmdline[1280];
-            if(extract_param(call_buf,"cmd",cmdline,sizeof(cmdline))==0){
-                handle_cmd(cmdline);
+            // Zero-copy: extract into eth_in (unused on the capture path)
+            // and clear after, so the spill flag stays exact. No cmdline
+            // stack buffer: with the combined .bss the bridge frames
+            // reached written high-bss. Cap 2048 never binds differently
+            // than the old 1280: the capture is at most 1280 bytes.
+            if(extract_param(call_buf,"cmd",eth_in,sizeof(eth_in))==0){
+                handle_cmd(eth_in);
+                eth_in[0]=0;
             } else {
-                char first[1280];
                 const char *pp=strstr(call_buf,"<parameter");
                 if(pp){
                     const char *gt=strchr(pp,'>');
@@ -825,11 +833,12 @@ int main(void){
                         const char *ep=strstr(gt,"</parameter>");
                         if(ep){
                             size_t l=ep-gt;
-                            if(l>=sizeof(first)) l=sizeof(first)-1;
-                            memcpy(first,gt,l); first[l]=0;
-                            char *ee=first+l;
-                            while(ee>first && (ee[-1]=='\n'||ee[-1]=='\r'||isspace((unsigned char)ee[-1]))){ ee--; *ee=0; }
-                            handle_cmd(first);
+                            if(l>=sizeof(eth_in)) l=sizeof(eth_in)-1;
+                            memcpy(eth_in,gt,l); eth_in[l]=0;
+                            char *ee=eth_in+l;
+                            while(ee>eth_in && (ee[-1]=='\n'||ee[-1]=='\r'||isspace((unsigned char)ee[-1]))){ ee--; *ee=0; }
+                            handle_cmd(eth_in);
+                            eth_in[0]=0;
                         } else put_str("error (bad param)\n");
                     } else put_str("error (bad param)\n");
                 } else {

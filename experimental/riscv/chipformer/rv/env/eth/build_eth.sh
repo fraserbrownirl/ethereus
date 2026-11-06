@@ -45,10 +45,19 @@ if [ "$BRIDGE" = 1 ]; then DEFS="-DBRIDGE"; else DEFS=""; fi
 # in both images; the bridge build reads TEXT and leaves eth_in unused.
 sed 's/  .data : {/  .ethin : { *(.ethin) } > RAM\n  .filebuf : { *(.filebuf) } > RAM\n  .data : {/' "$ENV/rom.ld" > "$B/eth.ld"
 LD="$B/eth.ld"
+# all-chains: the bridge image overflows ROM at -O2 throughout (264,188 vs
+# 262,144). solops.c and curve_mono.c build -Os (saves ~5 KB, behavior
+# identical — the sol gate set re-proves it); stellarops.c stays -O2 so the
+# QR instruction budget keeps its margin. No functionality cut.
+# shellcheck disable=SC2086
+$GCC -march=$MARCH -mabi=ilp32 -Os ${EXTRA_CFLAGS:-} $DEFS -isystem "$PICO/include" -I"$ENV" -I"$HERE" -I"$HERE/xkcp" -I"$B" \
+  -c "$HERE/solops.c" -o "$B/solops.o"
+$GCC -march=$MARCH -mabi=ilp32 -Os ${EXTRA_CFLAGS:-} $DEFS -isystem "$PICO/include" -I"$ENV" -I"$HERE" -I"$HERE/xkcp" -I"$B" \
+  -c "$HERE/curve_mono.c" -o "$B/curve_mono.o"
 # shellcheck disable=SC2086
 $GCC -march=$MARCH -mabi=ilp32 -O2 ${EXTRA_CFLAGS:-} $DEFS -isystem "$PICO/include" -I"$ENV" -I"$HERE" -I"$HERE/xkcp" -I"$B" \
   -nostdlib -nostartfiles -static -T"$LD" -o "$OUT/$NAME.elf" \
-  "$ENV/crt0.S" "$HERE/eth.c" "$HERE/u256.c" "$HERE/keccak.c" "$HERE/xkcp/KeccakP-1600-inplace32BI.c" "$HERE/riscvcrypto/keccakf1600_asm.S" "$HERE/abi.c" "$HERE/evm.c" "$HERE/builtins.c" "$HERE/nops.c" "$HERE/u128.c" "$HERE/b58.c" "$HERE/borsh.c" "$HERE/conte/sha256.c" "$ENV/sys.c" "$B/sled.S" \
+  "$ENV/crt0.S" "$HERE/eth.c" "$HERE/u256.c" "$HERE/keccak.c" "$HERE/xkcp/KeccakP-1600-inplace32BI.c" "$HERE/riscvcrypto/keccakf1600_asm.S" "$HERE/abi.c" "$HERE/evm.c" "$HERE/builtins.c" "$HERE/nops.c" "$HERE/u128.c" "$HERE/b58.c" "$HERE/borsh.c" "$HERE/conte/sha256.c" "$B/solops.o" "$HERE/stellarops.c" "$B/curve_mono.o" "$HERE/jacobi.c" "$ENV/sys.c" "$B/sled.S" \
   -Wl,--start-group "$PICO/lib/libc.a" "$PICO/lib/libsemihost.a" "$PICO/lib/libnosys.a" ${LIBGCC:+"$LIBGCC"} -Wl,--end-group
 NM=${GCC%-gcc}-nm; command -v "$NM" >/dev/null 2>&1 || NM=riscv64-unknown-elf-nm
 if "$NM" "$OUT/$NAME.elf" 2>/dev/null | grep -qi newlib; then
