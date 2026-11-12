@@ -1362,8 +1362,21 @@ static void handle_1click(const char *arg){
     int f_dry=1, f_dep=1, f_rec=1, f_ref=1, f_asset=1, f_amt=1, f_min=1, f_memo=1, f_dl=1;
     if((rseen&1u) && jspan_lit(borsh_bin,rsp[0],"false")==1) f_dry=0;
     if((qseen&1u) && jspan_nonempty(borsh_bin,qsp[0])==1) f_dep=0;
-    if((rseen&2u) && jspan_eq_str(borsh_bin,rsp[1],toks[2])==1) f_rec=0;
-    if((rseen&4u) && jspan_eq_str(borsh_bin,rsp[2],toks[3])==1) f_ref=0;
+    /* Recipient and refund are account ids. A 0x implicit account (the
+       P-256 enclave id, 40 hex digits) is over the spill token cap, so the
+       host stores it as @spill/<n>. Resolve @file to that text. A bare
+       0x account compares as written. */
+    const char *rec_tok=toks[2], *ref_tok=toks[3];
+    if(rec_tok[0]=='@'){
+        rec_tok=file_arg(rec_tok);
+        if(!rec_tok){ put_str("error (no file)\n"); return; }
+    }
+    if(ref_tok[0]=='@'){
+        ref_tok=file_arg(ref_tok);
+        if(!ref_tok){ put_str("error (no file)\n"); return; }
+    }
+    if((rseen&2u) && jspan_eq_str(borsh_bin,rsp[1],rec_tok)==1) f_rec=0;
+    if((rseen&4u) && jspan_eq_str(borsh_bin,rsp[2],ref_tok)==1) f_ref=0;
     if((rseen&8u) && jspan_eq_str(borsh_bin,rsp[3],toks[4])==1) f_asset=0;
     int c;
     if((qseen&4u) && jspan_dec_cmp(borsh_bin,qsp[2],toks[6],&c)==0 && c==0) f_amt=0;
@@ -1404,6 +1417,14 @@ void handle_near_help(void){
 "help\n");
 }
 void handle_near_cmd(const char *op, const char *arg){
+#ifdef BURSAR_NEAR
+    if(strcmp(op,"amount")==0) handle_amount(arg);
+    else if(strcmp(op,"ui")==0) handle_ui(arg);
+    else if(strcmp(op,"intents")==0) handle_intents(arg);
+    else if(strcmp(op,"1click")==0) handle_1click(arg);
+    else if(strcmp(op,"help")==0) handle_near_help();
+    else { put_str("error (unknown cmd)\n"); }
+#else
     if(strcmp(op,"sha256")==0) handle_sha256(arg);
     else if(strcmp(op,"b58")==0) handle_b58(arg);
     else if(strcmp(op,"amount")==0) handle_amount(arg);
@@ -1416,4 +1437,5 @@ void handle_near_cmd(const char *op, const char *arg){
     else if(strcmp(op,"1click")==0) handle_1click(arg);
     else if(strcmp(op,"help")==0) handle_near_help();
     else { put_str("error (unknown cmd)\n"); }
+#endif
 }
